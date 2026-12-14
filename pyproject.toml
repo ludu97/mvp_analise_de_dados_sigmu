@@ -1,0 +1,10 @@
+[project]
+name = "mvp-analise-de-dados-sigmu"
+version = "0.1.0"
+description = "MVP de pre-processamento e analise exploratoria dos dados de manutencao urbana de Curitiba - SIGMU"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+]
