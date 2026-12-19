@@ -1,7 +1,9 @@
 """SIGMU de 07/12/2026. Execute com uv run python scripts/02_exportar_parquet.py.
 Mantém textos e histórico. Campos incertos ficam nulos com sinalização técnica.
-Não substitui arquivos anteriores. Confira o resumo antes de publicar.
+Use --atualizar para substituir os cinco Parquets após validar as colunas preservadas. Confira o resumo antes de publicar.
 """
+import argparse
+import shutil
 import csv
 import re
 from collections import Counter
@@ -59,7 +61,7 @@ def exportar(tabela, destino, auditoria):
     cols = nomes.split()
     origem = RAW / f"2026-12-07_Sigmu_-_{tabela}_-_Base_de_Dados.csv"
     enc = "utf-8-sig" if tabela == "SERVICO_EXECUTADO" else "cp1252"
-    schema = pa.schema([(c, pa.string()) for c in cols + ["STATUS_LEITURA"]])
+    schema = pa.schema([(c, pa.string()) for c in cols])
     cont = Counter()
     lote = []
 
@@ -105,7 +107,7 @@ def exportar(tabela, destino, auditoria):
                 auditoria.writerow([tabela, linha, len(row), status])
             if status == "QUARENTENA":
                 continue
-            lote.append([*valores, status])
+            lote.append(valores)
             if len(lote) >= 50000:
                 gravar(writer)
         gravar(writer)
@@ -124,13 +126,31 @@ def exportar(tabela, destino, auditoria):
 METRICAS = ["fisicas", "vazias", "continuacoes", "REGULAR", "RECOMPOSTO", "PARCIAL", "QUARENTENA"]
 
 
+def conferir(antigo, novo):
+    a = pq.ParquetFile(antigo)
+    b = pq.ParquetFile(novo)
+    nomes = b.schema_arrow.names
+    if a.schema_arrow.names not in (nomes, nomes + ["STATUS_LEITURA"]):
+        raise ValueError(f"Esquema inesperado em {antigo}")
+    if a.metadata.num_rows != b.metadata.num_rows:
+        raise ValueError(f"Quantidade de linhas diferente em {antigo}")
+    for antes, depois in zip(a.iter_batches(50000, columns=nomes),
+                             b.iter_batches(50000), strict=True):
+        if not antes.equals(depois):
+            raise ValueError(f"Valores ou ordem divergentes em {antigo}")
+    print(f"Validado: {novo.name}, {len(nomes)} colunas")
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--atualizar", action="store_true")
+    atualizar = parser.parse_args().atualizar
     OUT.mkdir(parents=True, exist_ok=True)
     REPORTS.mkdir(parents=True, exist_ok=True)
     arquivos = [OUT / (t.lower() + ".parquet") for t in CONFIG]
     arquivos += [REPORTS / "02_ocorrencias.csv", REPORTS / "02_resumo.csv"]
     for arquivo in arquivos:
-        if arquivo.exists():
+        if arquivo.exists() and not atualizar:
             raise FileExistsError(f"Preserve ou mova a saída anterior: {arquivo}")
     with TemporaryDirectory(dir=REPORTS) as pasta:
         tmp = Path(pasta)
@@ -142,8 +162,27 @@ def main():
             resumo.writerow(["tabela", "exportados", "MiB", *METRICAS])
             for tabela, destino in zip(CONFIG, arquivos):
                 resumo.writerow(exportar(tabela, tmp / destino.name, audit))
-        for arquivo in arquivos:
-            (tmp / arquivo.name).rename(arquivo)
+        if atualizar:
+            for arquivo in arquivos[:-2]:
+                conferir(arquivo, tmp / arquivo.name)
+        backup = tmp / "anteriores"
+        backup.mkdir()
+        for arq in arquivos:
+            if arq.exists():
+                shutil.copy2(arq, backup / arq.name)
+        trocados = []
+        try:
+            for arq in arquivos:
+                (tmp / arq.name).replace(arq)
+                trocados.append(arq)
+        except Exception:
+            for arq in reversed(trocados):
+                anterior = backup / arq.name
+                if anterior.exists():
+                    anterior.replace(arq)
+                else:
+                    arq.unlink()
+            raise
     print("Concluído. Revise reports/02_resumo.csv antes de publicar.")
 
 
